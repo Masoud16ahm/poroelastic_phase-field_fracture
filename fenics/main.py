@@ -52,6 +52,10 @@ dt      = 0.002   # Time step size (s)
 t_end   = 4.0     # Final time (s)
 n_steps = int(t_end/dt) # Number of time steps
 
+# Staggered scheme parameters
+tol      = 1.0e-4  # Tolerance on the maximum change of phi between iterations
+max_iter = 500     # Maximum number of staggered iterations per time step
+
 # Output parameters
 output_interval = 20     # Every 'output_interval' time steps, results will be saved to VTK
 live_plot       = True   # Whether to display live plots
@@ -105,6 +109,7 @@ phi       = Function(X)      # Phase field
 z_old     = Function(Z)      # Old (u, p)
 u_old, p_old = split(z_old)      # Extract old u, p
 phi_old      = Function(X)       # Old phi
+phi_iter     = Function(X)       # phi at the previous staggered iteration
 del_u, del_p = TestFunctions(Z)  # Test functions
 del_phi      = TestFunction(X)   # Test function for phi
 du, dp       = TrialFunctions(Z) # Trial functions for (u, p)
@@ -181,7 +186,7 @@ bcs_p = [DirichletBC(Z.sub(1), Constant(0.0), "on_boundary")]
 bcs = bcs_u + bcs_p
 
 ## Gaussian source term
-eps = min_dy / 2 
+eps = 0.015  # Source width (m) [resolved by ~3 elements at mx = 200]
 r2 = (x - L_1/2)**2 + (y - L_2/2)**2
 gaussian = exp(-r2 / eps**2)
 gaussian_integral = assemble(gaussian * dx)
@@ -198,25 +203,13 @@ print(f"Injected rate (numerical) = {Q_total:.4e} m^2/s | Target Q = {float(Q):.
 # =====================
 
 ## Initial pore pressure
-z.vector()[:] = 0.0
+assign(z.sub(1), interpolate(p_0, W))
 z_old.assign(z)
 
 # Initial crack(s)
 phi_0 = interpolate(Expression("(x[0] <= (L_1+a_0)/2.0 && x[0] >= (L_1-a_0)/2.0 && x[1] < 0.5*L_2+min_dy && x[1] > 0.5*L_2-min_dy) ? 1.0 : 0.0", degree=1, L_1=L_1, L_2=L_2, a_0=a_0, min_dy=min_dy), X)
 phi.assign(phi_0)
 phi_old.assign(phi_0)
-
-coords = V.tabulate_dof_coordinates()  # or mesh.coordinates() for vertices
-xs, ys = coords[:,0], coords[:,1]
-
-# for every point, check a mirrored point exists
-import numpy as np
-for i in range(0, len(xs), 500):  # sample
-    x0, y0 = xs[i], ys[i]
-    mirror_x = L_1 - x0
-    match = np.any((np.isclose(xs, mirror_x, atol=1e-12)) & (np.isclose(ys, y0, atol=1e-12)))
-    if not match:
-        print("no mirror for", x0, y0)
 
 
 # ====================
@@ -298,14 +291,22 @@ if live_plot:
 # Time-stepping loop
 for i in range(n_steps):
 
-    # Two staggered passes; keep previous-time fields fixed.
-    for _ in range(2):
+    # Staggered iterations until convergence; keep previous-time fields fixed.
+    for it in range(1, max_iter+1):
+        phi_iter.assign(phi)
         up_solver.solve()
         phi_solver.solve()
 
-        # Prevent healing and enforce boundedness after each pass
+        # Prevent healing and enforce boundedness after each iteration
         phi.vector()[:] = np.maximum(phi_old.vector().get_local(), phi.vector().get_local())
         phi.vector()[:] = np.minimum(np.maximum(phi.vector().get_local(), 0.0), 1.0)
+
+        # Check convergence
+        change = (phi.vector() - phi_iter.vector()).norm("linf")
+        if change < tol:
+            break
+    else:
+        print(f"Warning: staggered scheme not converged at time={float(dt)*float(i+1):.3f} (change={change:.2e})")
     
     # Update the old solutions
     z_old.assign(z)
@@ -336,7 +337,7 @@ for i in range(n_steps):
         fig.canvas.flush_events()
 
     # Print progress
-    print(f"time={float(dt)*float(i+1):.3f} | p_c={p_c[-1]:.3f} MPa | [{100.0*float(i+1)/float(n_steps):.2f}%]")
+    print(f"time={float(dt)*float(i+1):.3f} | p_c={p_c[-1]:.3f} MPa | iter={it} | [{100.0*float(i+1)/float(n_steps):.2f}%]")
 
 
 # Print completion message

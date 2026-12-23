@@ -51,6 +51,10 @@ dt      = 0.002   # Time step size (s)
 t_end   = 4.0     # Final time (s)
 n_steps = int(t_end/dt) # Number of time steps
 
+# Staggered scheme parameters
+tol      = 1.0e-4  # Tolerance on the maximum change of phi between iterations
+max_iter = 500     # Maximum number of staggered iterations per time step
+
 # Output parameters
 output_interval = 20     # Every 'output_interval' time steps, results will be saved to VTK
 live_plot       = True   # Whether to display live plots
@@ -102,6 +106,7 @@ phi       = Function(X)      # phi
 z_old     = Function(Z)      # Old (u, p)
 u_old, p_old = split(z_old)      # Extract old u, p
 phi_old      = Function(X)       # Old phi
+phi_iter     = Function(X)       # phi at the previous staggered iteration
 del_u, del_p = TestFunctions(Z)  # Test functions
 del_phi      = TestFunction(X)   # Test function for phi
 du, dp       = TrialFunctions(Z) # Trial functions for (u, p)
@@ -115,7 +120,7 @@ dphi         = TrialFunction(X)  # Trial function for phi
 ## Elasticity parameters
 lmbda   = E*nu / ((1 + nu)*(1 - 2*nu))  # First Lame parameter
 mu      = E / (2*(1 + nu))              # Second Lame parameter (shear modulus)
-dim     = mesh.geometric_dimension()    # Dimension of the problem
+dim     = mesh.geometric_dimension      # Dimension of the problem
 K_bulk  = lmbda + 2*mu/3.0              # Bulk modulus
 
 
@@ -178,7 +183,7 @@ bcs_p = [DirichletBC(Z.sub(1), Constant(0.0), "on_boundary")]
 bcs = bcs_u + bcs_p
 
 ## Gaussian source term
-eps = min_dy / 2 
+eps = 0.015  # Source width (m) [resolved by ~3 elements at mx = 200]
 r2 = (x - L_1/2)**2 + (y - L_2/2)**2
 gaussian = exp(-r2 / eps**2)
 gaussian_integral = assemble(gaussian * dx)
@@ -222,7 +227,7 @@ L_phi = 2.0*psi_p(u)*del_phi*dx
 # =====================
 
 # Create the VTK file for output
-outfile = VTKFile("solution.pvd", "w")
+outfile = VTKFile("solution.pvd")
 outfile.write(project(u, V_out, name="u"), project(p, W, name="p"), project(phi, X, name="phi"), time=0.0)
 
 # Print problem information
@@ -243,6 +248,7 @@ phi_solver = LinearVariationalSolver(phi_problem)
 
 # Live plot setup
 p_h = z.subfunctions[1]
+centre = PointEvaluator(mesh, [(L_1/2, L_2/2)])
 p_c = [0.0]
 rtime = [0.0]
 
@@ -259,14 +265,22 @@ if live_plot:
 # Time-stepping loop
 for i in range(n_steps):
 
-    # Two staggered passes; keep previous-time fields fixed.
-    for _ in range(2):
+    # Staggered iterations until convergence; keep previous-time fields fixed.
+    for it in range(1, max_iter+1):
+        phi_iter.assign(phi)
         up_solver.solve()
         phi_solver.solve()
 
-        # Prevent healing and enforce boundedness after each pass
+        # Prevent healing and enforce boundedness after each iteration
         phi.interpolate(max_value(phi_old, phi))
         phi.interpolate(min_value(max_value(phi, 0.0), 1.0))
+
+        # Check convergence
+        change = max(mesh.comm.allgather(np.abs(phi.dat.data_ro - phi_iter.dat.data_ro).max()))
+        if change < tol:
+            break
+    else:
+        print(f"Warning: staggered scheme not converged at time={float(dt)*float(i+1):.3f} (change={change:.2e})")
     
     # Update the old solutions
     z_old.assign(z)
@@ -278,7 +292,7 @@ for i in range(n_steps):
 
     # Results Monitoring
     rtime.append(float(dt*(i+1)))
-    p_c_now = float(p_h.at((L_1/2, L_2/2)))
+    p_c_now = float(centre.evaluate(p_h)[0])
     p_c.append(p_c_now/1e6)
     if live_plot:
         line.set_xdata(rtime)
@@ -289,7 +303,7 @@ for i in range(n_steps):
         fig.canvas.flush_events()
 
     # Print progress
-    print(f"time={float(dt)*float(i+1):.3f} | p_c={p_c[-1]:.3f} MPa | [{100.0*float(i+1)/float(n_steps):.2f}%]")
+    print(f"time={float(dt)*float(i+1):.3f} | p_c={p_c[-1]:.3f} MPa | iter={it} | [{100.0*float(i+1)/float(n_steps):.2f}%]")
 
 
 # Print completion message

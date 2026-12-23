@@ -2,7 +2,7 @@
 
 This repository contains the finite element implementations accompanying the paper:
 
-**A finite element poroelastic phase-field formulation for fluid-driven fracture**
+**A finite element baseline model for Darcy--Biot phase-field fracture in saturated porous media**
 
 The codes implement a two-dimensional plane-strain Darcy--Biot phase-field fracture model for fluid-driven fracture in porous media. The formulation couples small-strain Biot poroelasticity, Darcy flow, AT2 phase-field fracture, and a scalar damage-dependent permeability.
 
@@ -50,7 +50,7 @@ Total reported DOFs: 404410
 
 ## Numerical note
 
-Two staggered displacement--pressure/phase-field passes are performed per time step. The previous-time fields are updated only after the second pass.
+The displacement--pressure and phase-field problems are solved in a staggered manner and iterated within each time step until the maximum nodal change of the phase field between two successive iterations is below `tol = 1.0e-4`.
 
 The Gaussian source is narrow compared with the domain size. In the FEniCS/DOLFIN implementation, an explicit quadrature degree of 10 is used for domain integrals. This improves integration of the regularised source and gives pressure and fracture responses consistent with the Firedrake implementation.
 
@@ -100,7 +100,7 @@ p_c.txt
 
 ## Dependencies
 
-The Firedrake code requires a working Firedrake installation.
+The Firedrake code requires a working Firedrake installation, including the optional VTK package used for output (`pip install vtk`). It was tested with Firedrake 2026.10.0.
 
 The FEniCS code requires legacy FEniCS/DOLFIN.
 
